@@ -2044,6 +2044,7 @@
 			"embedding": "임베딩 모델",
 			"passCriteria": "통과 기준",
 			"passCriteriaHint": "항목 하나가 통과하는 조건과 실행 전체가 통과하는 조건입니다.",
+			"details": "세부 정보",
 			"code": "코드",
 			"codeHint": "Python 방언인 Starlark로 작성합니다. validate를 정의하세요. 인자 이름이 곧 읽는 변수입니다.",
 			"request": "요청",

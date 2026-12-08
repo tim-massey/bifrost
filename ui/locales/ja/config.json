@@ -2038,6 +2038,7 @@
 			"embedding": "埋め込みモデル",
 			"passCriteria": "合格基準",
 			"passCriteriaHint": "1 件のエントリが合格する条件と、実行全体が合格する条件です。",
+			"details": "詳細",
 			"code": "コード",
 			"codeHint": "Python の方言である Starlark で書きます。validate を定義してください。引数の名前が、読み取る変数になります。",
 			"request": "リクエスト",

@@ -2020,6 +2020,7 @@
 			"embedding": "Embedding model",
 			"passCriteria": "Pass criteria",
 			"passCriteriaHint": "When one entry passes, and when a whole run does.",
+			"details": "Details",
 			"code": "Code",
 			"codeHint": "Starlark, a Python dialect. Define validate. Its argument names are the variables it reads.",
 			"request": "Request",

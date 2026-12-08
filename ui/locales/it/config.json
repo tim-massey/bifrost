@@ -2020,6 +2020,7 @@
 			"embedding": "Modello di embedding",
 			"passCriteria": "Criteri di superamento",
 			"passCriteriaHint": "Quando una voce è superata e quando lo è un'intera esecuzione.",
+			"details": "Dettagli",
 			"code": "Codice",
 			"codeHint": "Starlark, un dialetto di Python. Definisci validate. I nomi dei suoi argomenti sono le variabili che legge.",
 			"request": "Richiesta",

@@ -39,6 +39,8 @@ export function EvalModelFields({
 }: EvalModelFieldsProps) {
 	const { t } = useTranslation("config");
 	const key = evalKeyFor(evalKeys, provider);
+	// Evaluations run only on eval keys, so the model list is what those keys serve.
+	const providerKeyIds = evalKeys.filter((evalKey) => evalKey.provider === provider).map((evalKey) => evalKey.key_id);
 	const providerLabelId = `${testIdPrefix}-provider-label`;
 	const modelLabelId = `${testIdPrefix}-model-label`;
 
@@ -61,6 +63,7 @@ export function EvalModelFields({
 					<Label id={modelLabelId}>{t(kind === "judge" ? "evals.model.judgeModel" : "evals.model.embeddingModel")}</Label>
 					<ModelSelector
 						provider={provider || undefined}
+						keys={providerKeyIds}
 						value={model}
 						onChange={(next) => onChange({ provider, model: next })}
 						disabled={disabled || !provider}

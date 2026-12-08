@@ -8,7 +8,7 @@ export function PassCriterionText({ criterion }: { criterion: Criterion | undefi
 	if (!criterion) return <span className="text-muted-foreground">-</span>;
 	const parts = criterionParts(criterion);
 	return (
-		<span className="font-mono text-xs whitespace-nowrap">
+		<span className="text-xs whitespace-nowrap">
 			{parts.isOneOf ? t("evals.criteria.scoreIsOneOf", { values: parts.value }) : t("evals.criteria.scoreCompare", parts)}
 		</span>
 	);

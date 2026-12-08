@@ -2049,6 +2049,7 @@
 			"embedding": "Modèle d'embedding",
 			"passCriteria": "Critères de réussite",
 			"passCriteriaHint": "Quand une entrée réussit, et quand une exécution entière réussit.",
+			"details": "Détails",
 			"code": "Code",
 			"codeHint": "Starlark, un dialecte de Python. Définissez validate. Les noms de ses arguments sont les variables qu'il lit.",
 			"request": "Requête",
