@@ -782,7 +782,7 @@ func usageIterations(result *schemas.BifrostResponse) []schemas.ResponsesRespons
 // rather than as free: an estimate that may understate an expensive advisor, but never drops the
 // pass from the bill. The flat per-request surcharge is not charged again per pass.
 func (s *Store) calculateAdvisorIterationCost(iterations []schemas.ResponsesResponseUsage, routingInfo schemas.RoutingInfo, tier serviceTier, scopes LookupScopes) *schemas.BifrostCost {
-	tier = serviceTier{isFast: tier.isFast, inferenceGeoUS: tier.inferenceGeoUS}
+	tier = serviceTier{isFast: tier.isFast, inferenceGeo: tier.inferenceGeo}
 	var total *schemas.BifrostCost
 	for i := range iterations {
 		it := &iterations[i]
@@ -1286,11 +1286,11 @@ func computeTextCost(pricing *configstoreTables.TableModelPricing, usage *schema
 		searchCost = float64(usage.ToolUsage.WebSearch.NumRequests) * *pricing.WebSearchCostPerRequest
 	}
 
-	// Data residency (Anthropic inference_geo:"us") scales all token/cache costs
-	// by a flat multiplier; the per-search fee is not a token category, so it is
-	// excluded.
-	if tier.inferenceGeoUS && pricing.InferenceGeoUSMultiplier != nil {
-		m := *pricing.InferenceGeoUSMultiplier
+	// Data residency (Anthropic inference_geo, or a provider's regional processing
+	// endpoint) scales all token/cache costs by a flat multiplier; the per-search
+	// fee is not a token category, so it is excluded.
+	if multiplier := regionalMultiplier(pricing, tier.inferenceGeo); multiplier != nil {
+		m := *multiplier
 		textInputCost *= m
 		cacheReadCost *= m
 		cacheWriteCost *= m
@@ -1490,13 +1490,13 @@ func computeBatchTextCost(pricing *configstoreTables.TableModelPricing, usage *s
 		outputCost = float64(usage.CompletionTokens) * outputRate
 	}
 
-	// Data residency (Anthropic inference_geo:"us") scales all token or cache costs
-	// by a flat multiplier, mirroring computeTextCost — batch and data residency
-	// are independent axes, so a batch request can still carry it. Scale each side
-	// so the input/output split is preserved.
-	if tier.inferenceGeoUS && pricing.InferenceGeoUSMultiplier != nil {
-		inputCost *= *pricing.InferenceGeoUSMultiplier
-		outputCost *= *pricing.InferenceGeoUSMultiplier
+	// Data residency scales all token or cache costs by a flat multiplier,
+	// mirroring computeTextCost: batch and data residency are independent axes,
+	// so a batch request can still carry it. Scale each side so the input/output
+	// split is preserved.
+	if multiplier := regionalMultiplier(pricing, tier.inferenceGeo); multiplier != nil {
+		inputCost *= *multiplier
+		outputCost *= *multiplier
 	}
 	return newInputOutputCost(inputCost, outputCost)
 }
@@ -2234,8 +2234,27 @@ func tierFromResponse(s *schemas.BifrostServiceTier, speed *string, inferenceGeo
 		}
 	}
 	tier.isFast = speed != nil && *speed == "fast"
-	tier.inferenceGeoUS = inferenceGeo != nil && strings.EqualFold(*inferenceGeo, "us")
+	if inferenceGeo != nil {
+		tier.inferenceGeo = strings.ToLower(strings.TrimSpace(*inferenceGeo))
+	}
 	return tier
+}
+
+// regionalMultiplier returns the multiplier a request's processing region applies to its token and
+// cache costs, or nil when the region carries none for this model. A US region reads the regional
+// processing uplift first and the Anthropic inference_geo_us_multiplier second, so a row priced with
+// either key bills US data residency.
+func regionalMultiplier(pricing *configstoreTables.TableModelPricing, inferenceGeo string) *float64 {
+	switch inferenceGeo {
+	case schemas.InferenceGeoUS:
+		if pricing.RegionalProcessingUpliftMultiplierUS != nil {
+			return pricing.RegionalProcessingUpliftMultiplierUS
+		}
+		return pricing.InferenceGeoUSMultiplier
+	case schemas.InferenceGeoEU:
+		return pricing.RegionalProcessingUpliftMultiplierEU
+	}
+	return nil
 }
 
 // tieredInputRate returns the effective per-token input rate based on total token count.
