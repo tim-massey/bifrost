@@ -2,6 +2,8 @@ import type { Run, RunEntry, RunResult } from "@/lib/types/evalRuns";
 import { describe, expect, it } from "vitest";
 import {
 	barShare,
+	orderVariables,
+	pickInputColumn,
 	entryScore,
 	formatDuration,
 	formatScore,
@@ -182,6 +184,28 @@ describe("signed", () => {
 		expect(signed(1.5)).toBe("+1.5");
 		expect(signed(-0.333)).toBe("-0.33");
 		expect(signed(0)).toBe("0");
+	});
+});
+
+describe("pickInputColumn", () => {
+	it("prefers a variable named like an input", () => {
+		expect(pickInputColumn(["context", "expected_output", "input", "name"])).toBe("input");
+		expect(pickInputColumn(["context", "question"])).toBe("question");
+	});
+	it("falls back to the first variable that is not an output", () => {
+		expect(pickInputColumn(["output", "expected_output", "topic"])).toBe("topic");
+		expect(pickInputColumn(["output"])).toBeUndefined();
+	});
+});
+
+describe("orderVariables", () => {
+	it("puts the input first, the expected output last and drops the output", () => {
+		expect(orderVariables(["name", "expected_output", "output", "input", "context"])).toEqual([
+			"input",
+			"context",
+			"name",
+			"expected_output",
+		]);
 	});
 });
 

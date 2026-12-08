@@ -1,8 +1,10 @@
 import FullPageLoader from "@/components/fullPageLoader";
 import { LoadErrorView } from "@/components/loadErrorView";
-import PageTitle from "@/components/pageTitle";
+import PageTitle, { PageTagBadge } from "@/components/pageTitle";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ComboboxSelect } from "@/components/ui/combobox";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
 	AlertDialog,
@@ -18,18 +20,20 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdownMenu";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { SheetNavigationButtons } from "@/components/sheetNavigationButtons";
+import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
+import { useSheetNavigation } from "@/hooks/useSheetNavigation";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { TruncatedLabel } from "@/components/ui/truncatedLabel";
 import { useToast } from "@/hooks/use-toast";
 import { useDebouncedValue } from "@/hooks/useDebounce";
 import {
 	getErrorMessage,
 	useAddEvalRunEvaluatorsMutation,
 	useDeleteEvalRunMutation,
-	useGetEvalDatasetQuery,
 	useGetEvalRunEntriesQuery,
+	useGetEvalRunEntryQuery,
 	useCompareEvalRunsQuery,
 	useGetEvalRunQuery,
 	useGetEvalRunsQuery,
@@ -42,36 +46,51 @@ import {
 import type { Run, RunEntry, RunEvaluator, RunEvaluatorSummary, RunResult } from "@/lib/types/evalRuns";
 import { cn } from "@/lib/utils";
 import { showLoadError } from "@/lib/utils/loadError";
-import { Copy, Download, MoreHorizontal, Pencil, Plus, RotateCw, Search, Square, Trash2, TrendingDown, TrendingUp } from "lucide-react";
+import {
+	AlertCircle,
+	Copy,
+	Download,
+	MoreHorizontal,
+	Pencil,
+	Plus,
+	RotateCw,
+	Search,
+	SearchX,
+	Square,
+	Trash2,
+	TrendingDown,
+	TrendingUp,
+	X,
+} from "lucide-react";
+import { parseAsString, parseAsStringLiteral, useQueryState } from "nuqs";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { RunsPagination } from "./runsPagination";
-import { targetText } from "./runsList";
+import { EvaluatorBreakdown, formatMoney, RunMeta, RunMetrics, SectionHeading } from "./runSummary";
 import {
-	barShare,
-	entryScore,
 	formatDuration,
 	formatScore,
 	isRunActive,
 	resultOf,
 	resultTone,
-	runDurationMs,
 	runExportUrl,
-	runPassRate,
 	scoreDelta,
-	scoreRange,
 	signed,
 	toneClass,
+	type ResultTone,
+	EXPECTED,
+	orderVariables,
+	pickInputColumn,
 } from "./runUtils";
 
 const PAGE_SIZE = 50;
 // "worse" and "better" are measured against a baseline run, and are offered only
 // while one is picked.
-type EntryFilter = "all" | "notPassed" | "failed" | "worse" | "better";
+const ENTRY_FILTERS = ["all", "notPassed", "failed", "worse", "better"] as const;
+type EntryFilter = (typeof ENTRY_FILTERS)[number];
 const NO_BASELINE = "none";
-// The variable a dataset's expected output arrives in.
-const EXPECTED = "expected_output";
-
+// Fixed widths for the entries table, in pixels, so paging and filtering never move a column.
+const ENTRY_WIDTHS = { number: 72, input: 224, output: 288, expected: 224, evaluator: 240, latency: 96 };
 interface RunReportProps {
 	id: string;
 	canUpdate: boolean;
@@ -91,14 +110,18 @@ export function RunReport({ id, canUpdate, canDelete, onDeleted }: RunReportProp
 	const run = data?.run;
 	const active = run ? isRunActive(run.status) : false;
 	useGetEvalRunQuery(id, { pollingInterval: active ? 2000 : 0, skip: !active });
-	const { data: datasetData } = useGetEvalDatasetQuery(run?.dataset_id ?? "", { skip: !run });
 
-	const [filter, setFilter] = useState<EntryFilter>("all");
-	// Another run on the same dataset that this one is read against, or "".
-	const [baseline, setBaseline] = useState("");
+	// The row filter is in the URL beside the baseline, and "all" is left out of it.
+	const [urlFilter, setFilter] = useQueryState("filter", parseAsStringLiteral(ENTRY_FILTERS).withDefault("all"));
+	// Another run on the same dataset that this one is read against, or "". It lives in the
+	// URL, so a refresh or a shared link keeps the comparison.
+	const [baseline, setBaseline] = useQueryState("baseline", parseAsString.withDefault(""));
+	// A link can name a comparison filter without a baseline, which then filters nothing.
+	const filter: EntryFilter = !baseline && (urlFilter === "worse" || urlFilter === "better") ? "all" : urlFilter;
 	const [search, setSearch] = useState("");
 	const [offset, setOffset] = useState(0);
-	const [openEntry, setOpenEntry] = useState("");
+	// The open entry is in the URL, so a link to it can be shared.
+	const [openEntry, setOpenEntry] = useQueryState("entry", parseAsString.withDefault(""));
 	const [addOpen, setAddOpen] = useState(false);
 	const [renameOpen, setRenameOpen] = useState(false);
 	const [deleteOpen, setDeleteOpen] = useState(false);
@@ -114,8 +137,8 @@ export function RunReport({ id, canUpdate, canDelete, onDeleted }: RunReportProp
 	const changes = baseline ? comparison?.changes[id] : undefined;
 	const pickBaseline = (value: string) => {
 		const next = value === NO_BASELINE ? "" : value;
-		setBaseline(next);
-		if (!next && (filter === "worse" || filter === "better")) setFilter("all");
+		void setBaseline(next || null);
+		if (!next && (filter === "worse" || filter === "better")) void setFilter(null);
 	};
 
 	const entryParams = {
@@ -132,7 +155,14 @@ export function RunReport({ id, canUpdate, canDelete, onDeleted }: RunReportProp
 	useGetEvalRunEntriesQuery(entryParams, { pollingInterval: active ? 2000 : 0, skip: !active });
 	const entries = entriesData?.entries ?? [];
 	const entryTotal = entriesData?.total ?? 0;
-	const selectedEntry = entries.find((entry) => entry.id === openEntry);
+	const selectedIndex = entries.findIndex((entry) => entry.id === openEntry);
+	// A linked entry can be on another page, or filtered out of this one: it is then read on its own.
+	const { currentData: linked, error: linkedError } = useGetEvalRunEntryQuery(
+		{ id, entryId: openEntry },
+		{ skip: !openEntry || !entriesData || selectedIndex >= 0, pollingInterval: active ? 2000 : 0 },
+	);
+	const linkedEntry = openEntry && selectedIndex < 0 && !linkedError ? linked?.entry : undefined;
+	const selectedEntry = selectedIndex >= 0 ? entries[selectedIndex] : linkedEntry;
 
 	const [stopRun] = useStopEvalRunMutation();
 	const [rerunRun] = useRerunEvalRunMutation();
@@ -150,7 +180,7 @@ export function RunReport({ id, canUpdate, canDelete, onDeleted }: RunReportProp
 	// The input column comes from the rows themselves. It is remembered, so a filter
 	// that matches nothing does not take the column away and reshuffle the table. This
 	// sits above the early returns: every hook must run on every render.
-	const shownInput = Object.keys(entries[0]?.variables ?? {}).filter((name) => name !== "output" && name !== EXPECTED)[0];
+	const shownInput = pickInputColumn(Object.keys(entries[0]?.variables ?? {}));
 	const [inputColumn, setInputColumn] = useState<string | undefined>(undefined);
 	if (shownInput && shownInput !== inputColumn) setInputColumn(shownInput);
 	// The expected output gets a column of its own when the dataset has one. It is
@@ -163,54 +193,49 @@ export function RunReport({ id, canUpdate, canDelete, onDeleted }: RunReportProp
 		return <LoadErrorView entity={t("evals.runs.list.title")} error={error} onRetry={() => void refetch()} testId="run-load-error" />;
 	}
 
-	const passRate = runPassRate(run);
 	const completed = run.counts.completed ?? 0;
 	const failed = run.counts.failed ?? 0;
 	const summary = run.summary;
 	const number = (value: number) => value.toLocaleString(i18n.language);
-	const money = (value: number) => `$${value.toFixed(value < 1 ? 4 : 2)}`;
 	const summaryOf = (evaluator: RunEvaluator): RunEvaluatorSummary | undefined =>
 		summary?.evaluators.find((item) => item.evaluator_id === evaluator.id);
-	// Each evaluator's bars are drawn within the range of its scores on this page.
-	const ranges = new Map(
-		run.evaluators.map((evaluator) => [evaluator.id, scoreRange(entries.map((entry) => entryScore(entry, evaluator.id)))]),
-	);
 	const inputColumns = inputColumn ? [inputColumn] : [];
 	const baselineSummaryOf = (evaluator: RunEvaluator): RunEvaluatorSummary | undefined =>
 		baselineRun?.summary?.evaluators.find((item) => item.evaluator_id === evaluator.id);
 	const filters: EntryFilter[] = baseline ? ["all", "notPassed", "failed", "worse", "better"] : ["all", "notPassed", "failed"];
-	const columnCount = 3 + inputColumns.length + (expectedColumn ? 1 : 0) + run.evaluators.length;
+	// The counts each filter would show, where the run already knows them.
+	const filterCounts: Partial<Record<EntryFilter, number>> = { all: run.total, notPassed: Math.max(0, completed - run.passed), failed };
+	// Stored outputs have no call of their own to time.
+	const showLatency = run.target_type !== "dataset";
+	const columnCount = 2 + inputColumns.length + (expectedColumn ? 1 : 0) + run.evaluators.length + (showLatency ? 1 : 0);
 	const filtering = filter !== "all" || search !== "";
 
 	return (
-		<div className="flex h-[calc(var(--app-content-viewport)_-_var(--app-bottom-padding))] gap-2" data-testid="run-report-page">
+		<div
+			className="no-padding-parent no-border-parent bg-background flex h-[calc(var(--app-content-viewport)_-_var(--app-bottom-padding))] w-full gap-2"
+			data-testid="run-report-page"
+		>
 			<PageTitle
 				breadcrumbs={[{ label: t("evals.runs.list.title"), to: "/workspace/evals/runs" }, { label: run.name }]}
 				tags={[
 					{
 						label: t(`evals.runs.status.${run.status}`),
-						tone: run.status === "completed" ? "success" : run.status === "failed" ? "danger" : "neutral",
+						tone:
+							run.status === "completed" ? "success" : run.status === "failed" ? "danger" : run.status === "running" ? "info" : "neutral",
 						pulse: active,
 						"data-testid": "run-status-tag",
 					},
-					{ label: t("evals.datasets.versions.rows", { count: run.total }) },
-					{ label: t("evals.runs.report.passedCount", { count: run.passed }) },
 				]}
 			/>
 
-			<section className="flex min-w-0 grow flex-col gap-3 overflow-y-auto">
-				<div className="flex flex-wrap items-center justify-between gap-2">
-					<span className="text-muted-foreground text-sm">
-						<Badge variant="outline" className="mr-1.5 rounded-sm">
-							{t(`evals.runs.targets.${run.target_type}`)}
-						</Badge>
-						{targetText(run)} · {datasetData?.dataset.name ?? run.dataset_id} v{run.dataset_version} ·{" "}
-						{formatDuration(runDurationMs(run, Date.now()))}
-					</span>
+			<div className="bg-card flex min-w-0 grow flex-col gap-5 overflow-y-auto rounded-sm border p-4">
+				<div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+					<RunMeta run={run} />
 					<span className="flex flex-wrap gap-2">
 						{canUpdate && active && (
 							<Button
 								variant="outline"
+								size="sm"
 								onClick={() => void attempt(() => stopRun(id).unwrap(), t("evals.runs.report.stopped"))}
 								data-testid="run-stop-btn"
 							>
@@ -220,16 +245,18 @@ export function RunReport({ id, canUpdate, canDelete, onDeleted }: RunReportProp
 						)}
 						{canUpdate && !active && (
 							<>
-								<Button
-									variant="outline"
-									disabled={failed + (run.counts.stopped ?? 0) === 0}
-									onClick={() => void attempt(() => rerunRun({ id, scope: "failed" }).unwrap(), t("evals.runs.report.rerunStarted"))}
-									data-testid="run-rerun-failed-btn"
-								>
-									<RotateCw className="h-4 w-4" />
-									{t("evals.runs.report.rerunFailed")}
-								</Button>
-								<Button variant="outline" onClick={() => setAddOpen(true)} data-testid="run-add-evaluators-btn">
+								{failed + (run.counts.stopped ?? 0) > 0 && (
+									<Button
+										variant="outline"
+										size="sm"
+										onClick={() => void attempt(() => rerunRun({ id, scope: "failed" }).unwrap(), t("evals.runs.report.rerunStarted"))}
+										data-testid="run-rerun-failed-btn"
+									>
+										<RotateCw className="h-4 w-4" />
+										{t("evals.runs.report.rerunFailed")}
+									</Button>
+								)}
+								<Button variant="outline" size="sm" onClick={() => setAddOpen(true)} data-testid="run-add-evaluators-btn">
 									<Plus className="h-4 w-4" />
 									{t("evals.runs.report.addEvaluators")}
 								</Button>
@@ -240,7 +267,7 @@ export function RunReport({ id, canUpdate, canDelete, onDeleted }: RunReportProp
 								<Button
 									variant="outline"
 									size="icon"
-									className="size-7.5"
+									className="size-8"
 									aria-label={t("evals.runs.list.actionsFor", { name: run.name })}
 									data-testid="run-menu-btn"
 								>
@@ -278,278 +305,257 @@ export function RunReport({ id, canUpdate, canDelete, onDeleted }: RunReportProp
 					</span>
 				</div>
 
-				{run.error && <p className="text-destructive text-sm">{run.error}</p>}
+				{run.error && (
+					<Alert variant="destructive" data-testid="run-error">
+						<AlertCircle />
+						<AlertDescription>{run.error}</AlertDescription>
+					</Alert>
+				)}
 
-				<div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
-					<Card label={t("evals.runs.list.columns.passed")} value={passRate === null ? "–" : `${passRate}%`} testId="run-card-pass-rate">
-						{t("evals.runs.list.passedOf", { passed: number(run.passed), total: number(completed) })}
-					</Card>
-					<Card label={t("evals.runs.report.entries")} value={number(completed)}>
-						{failed > 0 ? (
-							<span className="text-destructive">{t("evals.runs.report.failedToRun", { count: failed })}</span>
-						) : (
-							`${number(run.total)}`
-						)}
-					</Card>
-					<Card
-						label={t("evals.runs.report.latency")}
-						value={summary?.latency ? formatDuration(summary.latency.p50) : "–"}
-						unit={summary?.latency ? "p50" : undefined}
-					>
-						{summary?.latency ? `p90 ${formatDuration(summary.latency.p90)} · p99 ${formatDuration(summary.latency.p99)}` : ""}
-					</Card>
-					<Card
-						label={t("evals.runs.report.cost")}
-						value={summary ? money(summary.totals.target_cost + summary.totals.evaluator_cost) : "–"}
-					>
-						{summary
-							? t("evals.runs.report.costSplit", {
-									target: money(summary.totals.target_cost),
-									evaluators: money(summary.totals.evaluator_cost),
-								})
-							: ""}
-					</Card>
-				</div>
+				<RunMetrics run={run} />
 
-				<div className="shrink-0 overflow-x-auto rounded-sm border">
-					<Table data-testid="run-evaluators-table">
-						<TableHeader>
-							<TableRow>
-								<TableHead>{t("evals.runs.report.evaluator")}</TableHead>
-								<TableHead>{t("evals.runs.report.passRate")}</TableHead>
-								<TableHead>{t("evals.runs.report.mean")}</TableHead>
-								<TableHead>{t("evals.runs.report.median")}</TableHead>
-								<TableHead>{t("evals.runs.report.notScored")}</TableHead>
-								<TableHead>{t("evals.runs.report.runVerdict")}</TableHead>
-							</TableRow>
-						</TableHeader>
-						<TableBody>
-							{run.evaluators.map((evaluator) => {
-								const item = summaryOf(evaluator);
-								const notScored = [
-									item?.errors ? t("evals.runs.report.errorsCount", { count: item.errors }) : "",
-									item?.na ? t("evals.runs.report.naCount", { count: item.na }) : "",
-									item?.pending ? t("evals.runs.report.pendingCount", { count: item.pending }) : "",
-								].filter(Boolean);
-								return (
-									<TableRow key={evaluator.id} data-testid={`run-evaluator-row-${evaluator.name}`}>
-										<TableCell>
-											<span className="font-medium">{evaluator.name}</span>{" "}
-											<Badge variant="outline" className="rounded-sm">
-												{evaluator.type}
-											</Badge>
-										</TableCell>
-										<TableCell className="font-mono">{item && item.scored > 0 ? `${Math.round(item.pass_rate)}%` : "–"}</TableCell>
-										<TableCell className="font-mono">{item?.mean !== undefined ? Math.round(item.mean * 100) / 100 : "–"}</TableCell>
-										<TableCell className="font-mono">{item?.median !== undefined ? Math.round(item.median * 100) / 100 : "–"}</TableCell>
-										<TableCell className="text-muted-foreground">{notScored.join(" · ") || "–"}</TableCell>
-										<TableCell>
-											{item?.run_pass === undefined ? (
-												<span className="text-muted-foreground">–</span>
-											) : (
-												<span className={cn("rounded-sm px-1.5 py-0.5 font-medium", toneClass[item.run_pass ? "pass" : "fail"])}>
-													{item.run_pass ? t("evals.runs.report.pass") : t("evals.runs.report.fail")}
-												</span>
+				<EvaluatorBreakdown run={run} />
+
+				<section className="flex flex-col gap-2">
+					<div className="flex flex-wrap items-center justify-between gap-2">
+						<SectionHeading title={t("evals.runs.report.entries")} count={entryTotal} />
+						<div className="flex flex-wrap items-center gap-2">
+							{baselineOptions.length > 0 && (
+								<ComboboxSelect
+									options={[
+										{ label: t("evals.runs.report.noBaseline"), value: NO_BASELINE },
+										...baselineOptions.map((other) => ({ label: other.name, value: other.id })),
+									]}
+									value={baseline || NO_BASELINE}
+									onValueChange={(value) => pickBaseline(value ?? NO_BASELINE)}
+									aria-label={t("evals.runs.report.compareWith")}
+									hideClear
+									className="h-8 w-56"
+									data-testid="run-baseline-select"
+								/>
+							)}
+							<div className="relative">
+								<Search className="text-muted-foreground absolute top-1/2 left-2.5 h-4 w-4 -translate-y-1/2" />
+								<Input
+									className="h-8 w-56 pl-8"
+									value={search}
+									placeholder={t("evals.runs.report.searchEntries")}
+									aria-label={t("evals.runs.report.searchEntries")}
+									onChange={(event) => setSearch(event.target.value)}
+									data-testid="run-entries-search-input"
+								/>
+							</div>
+							<Tabs value={filter} onValueChange={(value) => void setFilter(value as EntryFilter)}>
+								<TabsList className="h-8 rounded-sm">
+									{filters.map((item) => (
+										<TabsTrigger
+											key={item}
+											value={item}
+											className="flex-none gap-1.5 rounded-sm px-3"
+											data-testid={`run-entries-filter-${item}`}
+										>
+											{t(`evals.runs.report.filters.${item}`)}
+											{filterCounts[item] !== undefined && (
+												<span className="text-muted-foreground text-xs tabular-nums">{number(filterCounts[item])}</span>
 											)}
+										</TabsTrigger>
+									))}
+								</TabsList>
+							</Tabs>
+						</div>
+					</div>
+
+					<div className="overflow-x-auto rounded-sm border">
+						<Table
+							data-testid="run-entries-table"
+							containerClassName="@container"
+							className="table-fixed"
+							style={{
+								minWidth:
+									ENTRY_WIDTHS.number +
+									ENTRY_WIDTHS.input * inputColumns.length +
+									ENTRY_WIDTHS.output +
+									(expectedColumn ? ENTRY_WIDTHS.expected : 0) +
+									ENTRY_WIDTHS.evaluator * run.evaluators.length +
+									(showLatency ? ENTRY_WIDTHS.latency : 0),
+							}}
+						>
+							<TableHeader>
+								<TableRow className="hover:bg-transparent">
+									<TableHead style={{ width: ENTRY_WIDTHS.number }}>#</TableHead>
+									{inputColumns.map((name) => (
+										<TableHead key={name} style={{ width: ENTRY_WIDTHS.input }}>
+											<TruncatedLabel tooltipSide="top" className="block">
+												{name}
+											</TruncatedLabel>
+										</TableHead>
+									))}
+									<TableHead style={{ width: ENTRY_WIDTHS.output }}>{t("evals.runs.report.output")}</TableHead>
+									{expectedColumn && <TableHead style={{ width: ENTRY_WIDTHS.expected }}>{t("evals.runs.report.expected")}</TableHead>}
+									{run.evaluators.map((evaluator) => {
+										const item = summaryOf(evaluator);
+										const before = baselineSummaryOf(evaluator);
+										const change = changes?.[evaluator.id];
+										const moved = item?.mean !== undefined && before?.mean !== undefined ? item.mean - before.mean : null;
+										return (
+											<TableHead
+												key={evaluator.id}
+												style={{ width: ENTRY_WIDTHS.evaluator }}
+												data-testid={`run-entries-head-${evaluator.name}`}
+											>
+												{/* One line, as in the runs list: the name, its average and, against a baseline, what changed. */}
+												<span className="flex items-center gap-1.5">
+													<TruncatedLabel tooltipSide="top">{evaluator.name}</TruncatedLabel>
+													<span className="text-muted-foreground shrink-0 text-xs font-normal tabular-nums">
+														{t("evals.runs.compare.avg")} {item?.mean !== undefined ? Math.round(item.mean * 100) / 100 : "–"}
+													</span>
+													{baseline && (
+														<span
+															className="flex shrink-0 items-center gap-1.5 text-xs font-normal tabular-nums"
+															title={`${t("evals.runs.compare.baseline")}: ${before?.mean !== undefined ? Math.round(before.mean * 100) / 100 : "–"}`}
+															data-testid={`run-entries-head-baseline-${evaluator.name}`}
+														>
+															{moved !== null && moved !== 0 && (
+																<span className={moved > 0 ? "text-chart-success-ink" : "text-chart-error-ink"}>{signed(moved)}</span>
+															)}
+															{/* The counts are over every row of the run, and open the rows they count. */}
+															{change && change.improved > 0 && (
+																<button
+																	type="button"
+																	className="text-chart-success-ink flex cursor-pointer items-center gap-0.5 hover:underline"
+																	title={t("evals.runs.compare.improved", { count: change.improved })}
+																	aria-label={t("evals.runs.compare.improved", { count: change.improved })}
+																	onClick={() => void setFilter("better")}
+																	data-testid={`run-entries-improved-${evaluator.name}`}
+																>
+																	<TrendingUp className="h-3 w-3" />
+																	{change.improved}
+																</button>
+															)}
+															{change && change.regressed > 0 && (
+																<button
+																	type="button"
+																	className="text-chart-error-ink flex cursor-pointer items-center gap-0.5 hover:underline"
+																	title={t("evals.runs.compare.regressed", { count: change.regressed })}
+																	aria-label={t("evals.runs.compare.regressed", { count: change.regressed })}
+																	onClick={() => void setFilter("worse")}
+																	data-testid={`run-entries-regressed-${evaluator.name}`}
+																>
+																	<TrendingDown className="h-3 w-3" />
+																	{change.regressed}
+																</button>
+															)}
+														</span>
+													)}
+												</span>
+											</TableHead>
+										);
+									})}
+									{showLatency && (
+										<TableHead className="text-right" style={{ width: ENTRY_WIDTHS.latency }}>
+											{t("evals.runs.report.latency")}
+										</TableHead>
+									)}
+								</TableRow>
+							</TableHeader>
+							<TableBody className={cn("transition-opacity", currentEntries ? undefined : "opacity-60")}>
+								{entries.length === 0 && (
+									<TableRow className="hover:bg-transparent">
+										<TableCell colSpan={columnCount} className="h-64 whitespace-normal">
+											{/* The table can be wider than its box, so the message sticks to the part in view. */}
+											<div
+												className="sticky left-4 flex w-[calc(100cqw-2rem)] flex-col items-center gap-3 text-center"
+												data-testid="run-entries-empty"
+											>
+												<span className="bg-muted text-muted-foreground flex size-10 items-center justify-center rounded-sm">
+													<SearchX className="size-5" strokeWidth={1.5} />
+												</span>
+												<div className="flex flex-col gap-1">
+													<span className="text-sm font-medium">{t("evals.runs.report.noEntries")}</span>
+													{filtering && <span className="text-muted-foreground text-sm">{t("evals.runs.report.noEntriesHint")}</span>}
+												</div>
+												{filtering && (
+													<Button
+														variant="outline"
+														size="sm"
+														onClick={() => {
+															void setFilter(null);
+															setSearch("");
+														}}
+														data-testid="run-entries-reset-btn"
+													>
+														{t("evals.datasets.list.resetFilters")}
+													</Button>
+												)}
+											</div>
 										</TableCell>
 									</TableRow>
-								);
-							})}
-						</TableBody>
-					</Table>
-				</div>
-
-				<div className="flex flex-wrap items-center justify-end gap-2">
-					{baselineOptions.length > 0 && (
-						<div className="mr-auto flex items-center gap-2">
-							<span className="text-muted-foreground text-sm" id="run-baseline-label">
-								{t("evals.runs.report.compareWith")}
-							</span>
-							<Select value={baseline || NO_BASELINE} onValueChange={pickBaseline}>
-								<SelectTrigger className="h-8 w-64" aria-labelledby="run-baseline-label" data-testid="run-baseline-select">
-									<SelectValue />
-								</SelectTrigger>
-								<SelectContent>
-									<SelectItem value={NO_BASELINE}>{t("evals.runs.report.noBaseline")}</SelectItem>
-									{baselineOptions.map((other) => (
-										<SelectItem key={other.id} value={other.id}>
-											{other.name}
-										</SelectItem>
-									))}
-								</SelectContent>
-							</Select>
-						</div>
-					)}
-					<div className="relative">
-						<Search className="text-muted-foreground absolute top-1/2 left-2.5 h-4 w-4 -translate-y-1/2" />
-						<Input
-							className="h-8 w-60 pl-8"
-							value={search}
-							placeholder={t("evals.runs.report.searchEntries")}
-							aria-label={t("evals.runs.report.searchEntries")}
-							onChange={(event) => setSearch(event.target.value)}
-							data-testid="run-entries-search-input"
-						/>
-					</div>
-					<Tabs value={filter} onValueChange={(value) => setFilter(value as EntryFilter)}>
-						<TabsList className="h-8 rounded-sm">
-							{filters.map((item) => (
-								<TabsTrigger key={item} value={item} className="flex-none rounded-sm px-3" data-testid={`run-entries-filter-${item}`}>
-									{t(`evals.runs.report.filters.${item}`)}
-								</TabsTrigger>
-							))}
-						</TabsList>
-					</Tabs>
-				</div>
-
-				<div className="shrink-0 overflow-x-auto rounded-sm border">
-					<Table data-testid="run-entries-table">
-						<TableHeader>
-							<TableRow>
-								<TableHead className="w-12">#</TableHead>
-								{inputColumns.map((name) => (
-									<TableHead key={name} className="w-1/4">
-										{name}
-									</TableHead>
-								))}
-								<TableHead>{t("evals.runs.report.output")}</TableHead>
-								{expectedColumn && <TableHead className="w-1/6">{t("evals.runs.report.expected")}</TableHead>}
-								{run.evaluators.map((evaluator) => {
-									const item = summaryOf(evaluator);
-									const before = baselineSummaryOf(evaluator);
-									const change = changes?.[evaluator.id];
-									const moved = item?.mean !== undefined && before?.mean !== undefined ? item.mean - before.mean : null;
-									return (
-										<TableHead key={evaluator.id} className="w-48 py-2 align-top" data-testid={`run-entries-head-${evaluator.name}`}>
-											<div>{evaluator.name}</div>
-											{/* The column's average sits in its header, as the comparison shows it. */}
-											<div className="text-foreground font-mono text-base font-semibold">
-												{item?.mean !== undefined ? Math.round(item.mean * 100) / 100 : "–"}{" "}
-												<span className="text-muted-foreground text-xs font-normal">{t("evals.runs.compare.avg")}</span>
-											</div>
-											{baseline && (
-												<div
-													className="flex flex-wrap items-center gap-x-2 font-mono text-xs font-normal"
-													data-testid={`run-entries-head-baseline-${evaluator.name}`}
-												>
-													{/* The baseline's average, then how far this run moved from it. */}
-													<span className="text-muted-foreground">
-														{before?.mean !== undefined ? Math.round(before.mean * 100) / 100 : "–"} {t("evals.runs.compare.baseline")}
-													</span>
-													{moved !== null && moved !== 0 && (
-														<span className={moved > 0 ? "text-emerald-700 dark:text-emerald-400" : "text-red-700 dark:text-red-400"}>
-															{signed(moved)}
-														</span>
-													)}
-													{/* The counts are over every row of the run, and open the rows they count. */}
-													{change && (
-														<span className="flex items-center gap-1.5">
-															<button
-																type="button"
-																className="flex items-center gap-0.5 text-emerald-700 hover:underline dark:text-emerald-400"
-																title={t("evals.runs.compare.improved", { count: change.improved })}
-																aria-label={t("evals.runs.compare.improved", { count: change.improved })}
-																onClick={() => setFilter("better")}
-																data-testid={`run-entries-improved-${evaluator.name}`}
-															>
-																<TrendingUp className="h-3 w-3" />
-																{change.improved}
-															</button>
-															<button
-																type="button"
-																className="flex items-center gap-0.5 text-red-700 hover:underline dark:text-red-400"
-																title={t("evals.runs.compare.regressed", { count: change.regressed })}
-																aria-label={t("evals.runs.compare.regressed", { count: change.regressed })}
-																onClick={() => setFilter("worse")}
-																data-testid={`run-entries-regressed-${evaluator.name}`}
-															>
-																<TrendingDown className="h-3 w-3" />
-																{change.regressed}
-															</button>
-														</span>
-													)}
-												</div>
-											)}
-										</TableHead>
-									);
-								})}
-								<TableHead className="w-28">{t("evals.runs.report.latency")}</TableHead>
-							</TableRow>
-						</TableHeader>
-						<TableBody className={currentEntries ? undefined : "opacity-60"}>
-							{entries.length === 0 && (
-								<TableRow>
-									<TableCell colSpan={columnCount} className="h-32 text-center">
-										<div className="flex flex-col items-center gap-2" data-testid="run-entries-empty">
-											<span className="text-muted-foreground">{t("evals.runs.report.noEntries")}</span>
-											{filtering && (
-												<Button
-													variant="outline"
-													onClick={() => {
-														setFilter("all");
-														setSearch("");
-													}}
-													data-testid="run-entries-reset-btn"
-												>
-													{t("evals.datasets.list.resetFilters")}
-												</Button>
-											)}
-										</div>
-									</TableCell>
-								</TableRow>
-							)}
-							{entries.map((entry, index) => (
-								<TableRow
-									key={entry.id}
-									data-state={entry.id === openEntry ? "selected" : undefined}
-									className="cursor-pointer"
-									onClick={() => setOpenEntry(entry.id)}
-									data-testid={`run-entry-row-${offset + index + 1}`}
-								>
-									<TableCell className="text-muted-foreground font-mono">{offset + index + 1}</TableCell>
-									{inputColumns.map((name) => (
-										<TableCell key={name} className="max-w-64 truncate">
-											{entry.variables[name]}
+								)}
+								{entries.map((entry, index) => (
+									<TableRow
+										key={entry.id}
+										data-state={entry.id === openEntry ? "selected" : undefined}
+										className="h-11 cursor-pointer text-sm [&>td]:py-1.5"
+										onClick={() => void setOpenEntry(entry.id)}
+										data-testid={`run-entry-row-${offset + index + 1}`}
+									>
+										<TableCell className="text-muted-foreground tabular-nums">
+											{/* No handler of its own: it is the keyboard's way in, and its click reaches the row. */}
+											<button
+												type="button"
+												className="focus-visible:ring-ring cursor-pointer rounded-sm focus-visible:ring-2 focus-visible:outline-none"
+											>
+												{offset + index + 1}
+											</button>
 										</TableCell>
-									))}
-									<TableCell className={cn("max-w-72", entry.status === "failed" && "text-destructive")}>
-										<div className="truncate">{entry.status === "failed" ? entry.error : entry.output}</div>
-										{/* With a baseline, its output sits under this run's when the two differ. */}
-										{entry.baseline && entry.baseline.output !== entry.output && (
-											<div className="text-muted-foreground flex items-center gap-1.5 truncate" data-testid="run-entry-baseline-output">
-												<span className="bg-muted-foreground/60 size-1.5 shrink-0 rounded-full" aria-hidden />
-												<span className="truncate">
-													{entry.baseline.status === "failed" ? entry.baseline.error : entry.baseline.output}
-												</span>
+										{inputColumns.map((name) => (
+											<TableCell key={name} className="truncate" title={entry.variables[name]}>
+												{entry.variables[name]}
+											</TableCell>
+										))}
+										<TableCell className={cn("leading-tight", entry.status === "failed" && "text-destructive")}>
+											<div className="truncate" title={entry.status === "failed" ? entry.error : entry.output}>
+												{entry.status === "failed" ? entry.error : entry.output}
 											</div>
+										</TableCell>
+										{expectedColumn && (
+											<TableCell className="text-muted-foreground truncate" title={entry.variables[EXPECTED]}>
+												{entry.variables[EXPECTED]}
+											</TableCell>
 										)}
-									</TableCell>
-									{expectedColumn && <TableCell className="text-muted-foreground max-w-56 truncate">{entry.variables[EXPECTED]}</TableCell>}
-									{run.evaluators.map((evaluator) => (
-										<ResultCell
-											key={evaluator.id}
-											result={resultOf(entry, evaluator.id)}
-											baseline={entry.baseline ? resultOf(entry.baseline, evaluator.id) : undefined}
-											delta={scoreDelta(entry, entry.baseline, evaluator.id)}
-											share={barShare(entryScore(entry, evaluator.id), ranges.get(evaluator.id) ?? { min: 0, max: 1 })}
-										/>
-									))}
-									<TableCell className="text-muted-foreground font-mono">{formatDuration(entry.target_latency_ms)}</TableCell>
-								</TableRow>
-							))}
-						</TableBody>
-					</Table>
-				</div>
+										{run.evaluators.map((evaluator) => (
+											<ResultCell
+												key={evaluator.id}
+												result={resultOf(entry, evaluator.id)}
+												baseline={entry.baseline ? resultOf(entry.baseline, evaluator.id) : undefined}
+												delta={scoreDelta(entry, entry.baseline, evaluator.id)}
+											/>
+										))}
+										{showLatency && (
+											<TableCell className="text-muted-foreground text-right tabular-nums">
+												{formatDuration(entry.target_latency_ms)}
+											</TableCell>
+										)}
+									</TableRow>
+								))}
+							</TableBody>
+						</Table>
+					</div>
 
-				<RunsPagination offset={offset} limit={PAGE_SIZE} total={entryTotal} onOffsetChange={setOffset} testId="run-entries" />
-			</section>
+					<RunsPagination offset={offset} limit={PAGE_SIZE} total={entryTotal} onOffsetChange={setOffset} testId="run-entries" />
+				</section>
+			</div>
 
 			<EntryPanel
 				run={run}
 				entry={selectedEntry}
-				number={selectedEntry ? entries.indexOf(selectedEntry) + offset + 1 : 0}
+				number={selectedIndex >= 0 ? selectedIndex + offset + 1 : (selectedEntry?.seq ?? 0)}
 				canUpdate={canUpdate && !active}
-				onClose={() => setOpenEntry("")}
+				onClose={() => void setOpenEntry(null)}
+				onPrevious={selectedIndex > 0 ? () => void setOpenEntry(entries[selectedIndex - 1].id) : undefined}
+				onNext={
+					selectedIndex >= 0 && selectedIndex < entries.length - 1 ? () => void setOpenEntry(entries[selectedIndex + 1].id) : undefined
+				}
 				onRerun={(entryId) => void attempt(() => rerunRun({ id, entryIds: [entryId] }).unwrap(), t("evals.runs.report.rerunStarted"))}
 			/>
 			<AddEvaluatorsDialog run={run} open={addOpen} onOpenChange={setAddOpen} />
@@ -585,30 +591,6 @@ export function RunReport({ id, canUpdate, canDelete, onDeleted }: RunReportProp
 	);
 }
 
-function Card({
-	label,
-	value,
-	unit,
-	children,
-	testId,
-}: {
-	label: string;
-	value: string;
-	unit?: string;
-	children?: React.ReactNode;
-	testId?: string;
-}) {
-	return (
-		<div className="rounded-sm border px-3 py-2" data-testid={testId}>
-			<div className="text-muted-foreground text-xs">{label}</div>
-			<div className="font-mono text-xl font-semibold">
-				{value} {unit && <span className="text-muted-foreground text-xs font-normal">{unit}</span>}
-			</div>
-			<div className="text-muted-foreground min-h-4 text-xs">{children}</div>
-		</div>
-	);
-}
-
 // resultLabel is the text of a result's cell: its score and verdict, or its state.
 function useResultLabel() {
 	const { t } = useTranslation("config");
@@ -616,45 +598,80 @@ function useResultLabel() {
 		if (!result) return t("evals.runs.report.notRun");
 		if (result.status === "awaiting_review") return t("evals.runs.report.waiting");
 		if (result.status === "not_applicable") return t("evals.runs.report.notApplicable");
-		if (result.status === "failed") return t("evals.runs.report.fail");
+		if (result.status === "failed") return t("evals.runs.report.error");
 		if (result.status !== "completed") return t(`evals.runs.status.${result.status === "queued" ? "queued" : "running"}`);
-		const verdict = result.pass === undefined ? "" : ` · ${result.pass ? t("evals.runs.report.pass") : t("evals.runs.report.fail")}`;
-		return `${formatScore(result.score)}${verdict}`;
+		if (result.pass === undefined) return formatScore(result.score);
+		const verdict = result.pass ? t("evals.runs.report.pass") : t("evals.runs.report.fail");
+		// A yes or no score says no more than its verdict does.
+		if (result.score?.bool !== undefined) return verdict;
+		return `${formatScore(result.score)} · ${verdict}`;
 	};
 }
 
-// ResultCell is one evaluator's score for one entry, tinted by its state: green for
-// pass, red for fail, yellow for waiting or not applicable. A thin bar under the
-// value shows the score against the others on the page.
+const resultClass: Record<ResultTone, string> = {
+	pass: "text-chart-success-ink",
+	fail: "text-chart-error-ink",
+	warn: "text-chart-warning-ink",
+	none: "text-muted-foreground",
+};
+
+// ResultMark is a result's score and verdict, coloured by its state with a dot, as a
+// run's status is. The words carry the meaning; the colour only repeats it.
+function ResultMark({ result }: { result: RunResult | undefined }) {
+	const label = useResultLabel();
+	const tone = resultTone(result);
+	return (
+		<span
+			className={cn("inline-flex max-w-full items-center gap-1.5 font-medium tabular-nums", resultClass[tone])}
+			title={result?.error || (result?.score ? formatScore(result.score) : undefined)}
+		>
+			{tone !== "none" && <span className="size-1.5 shrink-0 rounded-full bg-current" aria-hidden />}
+			<span className="truncate">{label(result)}</span>
+		</span>
+	);
+}
+
+// ResultCell is one evaluator's result for one entry. Against a baseline it shows only
+// what changed: how far the score moved, or the verdict it moved from. The baseline's
+// result is on hover.
 interface ResultCellProps {
 	result: RunResult | undefined;
-	share: number;
 	// The baseline run's result for the same row and evaluator, when there is one.
 	baseline?: RunResult;
 	// How far the score moved from the baseline's, or null when it cannot be told.
 	delta?: number | null;
 }
 
-function ResultCell({ result, share, baseline, delta }: ResultCellProps) {
+function ResultCell({ result, baseline, delta }: ResultCellProps) {
+	const { t } = useTranslation("config");
 	const label = useResultLabel();
 	const tone = resultTone(result);
+	const before = baseline ? label(baseline) : undefined;
+	const moved = delta !== null && delta !== undefined && delta !== 0 ? delta : null;
+	// A score with no number to move, such as yes or no, can still change its verdict.
+	const flipped = moved === null && before !== undefined && before !== label(result);
 	return (
-		<TableCell className={cn("font-mono whitespace-nowrap", toneClass[tone], tone === "none" && "text-muted-foreground")} data-tone={tone}>
-			{label(result)}
-			{result?.score && (
-				<div className="mt-1 h-0.5 w-24 rounded-full bg-current/15" aria-hidden>
-					<div className="h-0.5 rounded-full bg-current" style={{ width: `${share}%` }} />
-				</div>
-			)}
-			{baseline && (
-				<div className="text-muted-foreground mt-1 flex items-center gap-1.5 text-xs" data-testid="run-entry-baseline-score">
-					<span className="bg-muted-foreground/60 size-1.5 shrink-0 rounded-full" aria-hidden />
-					{label(baseline)}
-					{delta !== null && delta !== undefined && delta !== 0 && (
-						<span className={cn("rounded-sm px-1", toneClass[delta > 0 ? "pass" : "fail"])}>{signed(delta)}</span>
-					)}
-				</div>
-			)}
+		<TableCell
+			className="whitespace-nowrap"
+			data-tone={tone}
+			title={before === undefined ? undefined : `${t("evals.runs.compare.baseline")}: ${before}`}
+		>
+			<div className="flex items-center gap-2">
+				{flipped && (
+					<span className="text-muted-foreground text-xs" data-testid="run-entry-baseline-score">
+						{before} →
+					</span>
+				)}
+				<ResultMark result={result} />
+				{moved !== null && (
+					<span
+						className={cn("rounded-sm px-1 text-xs tabular-nums", toneClass[moved > 0 ? "pass" : "fail"])}
+						data-testid="run-entry-baseline-score"
+					>
+						{signed(moved)}
+					</span>
+				)}
+			</div>
 		</TableCell>
 	);
 }
@@ -666,54 +683,117 @@ interface EntryPanelProps {
 	number: number;
 	canUpdate: boolean;
 	onClose: () => void;
+	onPrevious?: () => void;
+	onNext?: () => void;
 	onRerun: (entryId: string) => void;
 }
 
 // EntryPanel shows one entry in full, in a sheet over the report: the row's variables,
 // the output, and each evaluator's score with its reasoning. A human evaluator is
 // scored here. It is closed while there is no entry.
-function EntryPanel({ run, entry, number, canUpdate, onClose, onRerun }: EntryPanelProps) {
+function EntryPanel({ run, entry, number, canUpdate, onClose, onPrevious, onNext, onRerun }: EntryPanelProps) {
 	return (
 		<Sheet open={Boolean(entry)} onOpenChange={(open) => !open && onClose()}>
-			<SheetContent className="p-0 pt-4 sm:max-w-xl" data-testid="run-entry-panel">
-				{entry && <EntryDetail run={run} entry={entry} number={number} canUpdate={canUpdate} onRerun={onRerun} />}
+			<SheetContent
+				resizeKey="run-entry"
+				className="border-secondary flex w-full flex-col gap-2 overflow-x-hidden border p-0 sm:max-w-[60%] 2xl:max-w-[40%]"
+				aria-describedby={undefined}
+				data-testid="run-entry-panel"
+			>
+				{entry && (
+					<EntryDetail
+						run={run}
+						entry={entry}
+						number={number}
+						canUpdate={canUpdate}
+						onClose={onClose}
+						onPrevious={onPrevious}
+						onNext={onNext}
+						onRerun={onRerun}
+					/>
+				)}
 			</SheetContent>
 		</Sheet>
 	);
 }
 
-function EntryDetail({ run, entry, number, canUpdate, onRerun }: Omit<EntryPanelProps, "entry" | "onClose"> & { entry: RunEntry }) {
+function EntryDetail({
+	run,
+	entry,
+	number,
+	canUpdate,
+	onClose,
+	onPrevious,
+	onNext,
+	onRerun,
+}: Omit<EntryPanelProps, "entry"> & { entry: RunEntry }) {
 	const { t, i18n } = useTranslation("config");
-	const label = useResultLabel();
-	const names = Object.keys(entry.variables)
-		.filter((name) => name !== "output")
-		.sort();
+	const { t: tCommon } = useTranslation("common");
+	const names = orderVariables(Object.keys(entry.variables)).filter((name) => name !== EXPECTED);
 	const failed = entry.status === "failed";
 	const outputFacts = [
-		formatDuration(entry.target_latency_ms),
-		t("evals.runs.report.tokens", { count: entry.target_total_tokens }),
-		entry.target_cost ? `$${entry.target_cost.toFixed(6)}` : "",
+		entry.target_latency_ms ? formatDuration(entry.target_latency_ms) : "",
+		entry.target_total_tokens ? t("evals.runs.report.tokens", { count: entry.target_total_tokens }) : "",
+		entry.target_cost ? formatMoney(entry.target_cost) : "",
 	].filter(Boolean);
+
+	// The same keys as the other detail sheets step through the rows on the page.
+	const { prev: prevKeys, next: nextKeys } = useSheetNavigation({
+		enabled: true,
+		hasPrev: Boolean(onPrevious),
+		hasNext: Boolean(onNext),
+		onNavigate: (direction) => (direction === "prev" ? onPrevious : onNext)?.(),
+	});
+
 	return (
 		<>
-			<SheetHeader className="flex flex-col items-start px-0 py-4" headerClassName="mb-0 sticky -top-4 bg-card z-10 px-4 md:px-8">
-				<SheetTitle className="flex flex-wrap items-center gap-2">
-					{t("evals.runs.report.row", { number })}
-					<Badge variant={failed ? "destructive" : "secondary"} className="rounded-sm font-normal" data-testid="run-entry-status">
-						{t(`evals.runs.entryStatus.${entry.status}`)}
-					</Badge>
-					{entry.passed !== undefined && entry.passed !== null && (
-						<span
-							className={cn("rounded-sm px-1.5 py-0.5 text-xs font-medium", toneClass[entry.passed ? "pass" : "fail"])}
-							data-testid="run-entry-verdict"
-						>
-							{entry.passed ? t("evals.runs.report.pass") : t("evals.runs.report.fail")}
-						</span>
+			{/* The header of the log details sheet: actions, navigation and title, with close on the right. */}
+			<div className="bg-card sticky -top-5 z-20 mx-4 flex items-center justify-between gap-3 pt-4 pb-2 md:mx-8 md:pt-8">
+				<div className="text-muted-foreground flex min-w-0 flex-wrap items-center gap-2 text-sm">
+					{canUpdate && (
+						<Button variant="outline" size="sm" onClick={() => onRerun(entry.id)} data-testid="run-entry-rerun-btn">
+							<RotateCw className="h-4 w-4" />
+							{t("evals.runs.report.rerunRow")}
+						</Button>
 					)}
-				</SheetTitle>
-				<SheetDescription>{t("evals.runs.report.attempt", { number: entry.attempt })}</SheetDescription>
-			</SheetHeader>
-			<div className="flex flex-1 flex-col gap-6 overflow-y-auto px-4 pt-2 pb-6 text-sm md:px-8">
+					<SheetNavigationButtons
+						hasPrev={Boolean(onPrevious)}
+						hasNext={Boolean(onNext)}
+						onNavigate={(direction) => (direction === "prev" ? onPrevious : onNext)?.()}
+						prevKeys={prevKeys}
+						nextKeys={nextKeys}
+					/>
+					<SheetTitle className="text-foreground text-sm font-medium">{t("evals.runs.report.row", { number })}</SheetTitle>
+					<PageTagBadge
+						tag={{
+							label: t(`evals.runs.entryStatus.${entry.status}`),
+							tone: failed ? "danger" : entry.status === "completed" ? "neutral" : "info",
+							"data-testid": "run-entry-status",
+						}}
+					/>
+					{entry.passed !== undefined && entry.passed !== null && (
+						<PageTagBadge
+							tag={{
+								label: entry.passed ? t("evals.runs.report.verdictPass") : t("evals.runs.report.verdictFail"),
+								tone: entry.passed ? "success" : "danger",
+								"data-testid": "run-entry-verdict",
+							}}
+						/>
+					)}
+					<span className="text-muted-foreground">{t("evals.runs.report.attempt", { number: entry.attempt })}</span>
+				</div>
+				<Button
+					variant="ghost"
+					className="size-7"
+					type="button"
+					onClick={onClose}
+					aria-label={tCommon("close")}
+					data-testid="run-entry-close-btn"
+				>
+					<X className="h-3 w-3" />
+				</Button>
+			</div>
+			<div className="relative flex flex-col gap-6 px-4 pb-4 text-sm md:px-8 md:pb-8">
 				<div className="flex flex-col gap-4">
 					{names.map((name) => (
 						<Field key={name} label={name} value={entry.variables[name]} mono />
@@ -724,6 +804,7 @@ function EntryDetail({ run, entry, number, canUpdate, onRerun }: Omit<EntryPanel
 						value={failed ? (entry.error ?? "") : entry.output}
 						destructive={failed}
 					/>
+					{EXPECTED in entry.variables && <Field label={t("evals.runs.report.expected")} value={entry.variables[EXPECTED]} />}
 					{entry.baseline && (
 						<Field
 							label={`${t("evals.runs.report.output")} · ${t("evals.runs.compare.baseline")}`}
@@ -733,18 +814,16 @@ function EntryDetail({ run, entry, number, canUpdate, onRerun }: Omit<EntryPanel
 					)}
 					{entry.tool_calls && <Field label="tool_calls" value={entry.tool_calls} mono code />}
 				</div>
-
 				<div className="flex flex-col gap-2">
 					<h3 className="text-sm font-medium">{t("evals.runs.form.evaluators")}</h3>
 					{run.evaluators.map((evaluator) => {
 						const result = resultOf(entry, evaluator.id);
-						const tone = resultTone(result);
 						const detail = result?.error || result?.reasoning;
 						const facts = result
 							? [
 									result.latency_ms ? formatDuration(result.latency_ms) : "",
 									result.total_tokens ? t("evals.runs.report.tokens", { count: result.total_tokens }) : "",
-									result.cost ? `$${result.cost.toFixed(6)}` : "",
+									result.cost ? formatMoney(result.cost) : "",
 								].filter(Boolean)
 							: [];
 						return (
@@ -756,14 +835,16 @@ function EntryDetail({ run, entry, number, canUpdate, onRerun }: Omit<EntryPanel
 											{evaluator.type}
 										</Badge>
 									</span>
-									<span className={cn("rounded-sm px-1.5 py-0.5 font-mono text-xs", toneClass[tone])}>{label(result)}</span>
+									<span className="flex items-center gap-3">
+										{facts.length > 0 && <span className="text-muted-foreground font-mono text-xs">{facts.join(" · ")}</span>}
+										<ResultMark result={result} />
+									</span>
 								</div>
-								{(detail || facts.length > 0 || (evaluator.type === "human" && result && canUpdate)) && (
+								{(detail || (evaluator.type === "human" && result && canUpdate)) && (
 									<div className="flex flex-col gap-2 border-t px-3 py-2.5">
 										{detail && (
 											<p className={cn("leading-relaxed break-words whitespace-pre-wrap", result?.error && "text-destructive")}>{detail}</p>
 										)}
-										{facts.length > 0 && <p className="text-muted-foreground font-mono text-xs">{facts.join(" · ")}</p>}
 										{evaluator.type === "human" && result && canUpdate && (
 											<ReviewForm key={result.id} runId={run.id} entryId={entry.id} evaluatorId={evaluator.id} language={i18n.language} />
 										)}
@@ -774,14 +855,6 @@ function EntryDetail({ run, entry, number, canUpdate, onRerun }: Omit<EntryPanel
 					})}
 				</div>
 			</div>
-			{canUpdate && (
-				<SheetFooter className="bg-card sticky bottom-0 flex-row justify-end gap-2 border-t px-4 py-4 md:px-8">
-					<Button variant="outline" onClick={() => onRerun(entry.id)} data-testid="run-entry-rerun-btn">
-						<RotateCw className="h-4 w-4" />
-						{t("evals.runs.report.rerunRow")}
-					</Button>
-				</SheetFooter>
-			)}
 		</>
 	);
 }
@@ -809,7 +882,7 @@ function Field({
 	return (
 		<div className="flex flex-col gap-1.5">
 			<div className="flex flex-wrap items-baseline justify-between gap-2">
-				<span className={cn("text-xs font-medium", mono && "font-mono")}>{label}</span>
+				<span className={cn("text-muted-foreground text-xs font-medium", mono && "font-mono")}>{label}</span>
 				{facts && <span className="text-muted-foreground font-mono text-xs">{facts}</span>}
 			</div>
 			<div

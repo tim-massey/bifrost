@@ -176,3 +176,21 @@ export function signed(delta: number): string {
 	const rounded = Math.round(delta * 100) / 100;
 	return rounded > 0 ? `+${rounded}` : String(rounded);
 }
+
+// The variable a dataset's expected output arrives in.
+export const EXPECTED = "expected_output";
+// Variable names that usually hold the row's question, tried in order for the input column.
+const INPUT_NAMES = ["input", "question", "query", "prompt", "user_input", "message"];
+
+// pickInputColumn chooses the variable that best reads as the row's input.
+export function pickInputColumn(names: string[]): string | undefined {
+	const candidates = names.filter((name) => name !== "output" && name !== EXPECTED);
+	return INPUT_NAMES.find((name) => candidates.includes(name)) ?? candidates[0];
+}
+
+// orderVariables puts the input first and the expected output last, the rest by name.
+export function orderVariables(names: string[]): string[] {
+	const input = pickInputColumn(names);
+	const rest = names.filter((name) => name !== "output" && name !== input && name !== EXPECTED).sort();
+	return [...(input ? [input] : []), ...rest, ...(names.includes(EXPECTED) ? [EXPECTED] : [])];
+}
