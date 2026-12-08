@@ -1455,6 +1455,21 @@ func TestApplyInternalCallCostsRoutingOwnershipAndBudgetFlag(t *testing.T) {
 // the case where stream accumulation already captured token usage on a failed
 // request but no cost was computed: cost must still be backfilled, and the
 // already-parsed token counters must be left untouched (not double-applied).
+// A failed request's billed usage carries the processing region; the row records
+// it so repricing applies the same regional uplift.
+func TestApplyErrorBillingFromBilledUsage_RecordsInferenceGeo(t *testing.T) {
+	plugin := &LoggerPlugin{}
+	entry := &logstore.Log{Provider: string(schemas.OpenAI), Model: "gpt-4o"}
+	billed := &schemas.BifrostLLMUsage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15, InferenceGeo: new(schemas.InferenceGeoUS)}
+
+	ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
+	plugin.applyErrorBillingFromBilledUsage(ctx, entry, billed, schemas.ChatCompletionStreamRequest)
+
+	if entry.InferenceGeo == nil || *entry.InferenceGeo != schemas.InferenceGeoUS {
+		t.Fatalf("expected inference_geo us on the log entry, got %v", entry.InferenceGeo)
+	}
+}
+
 func TestApplyErrorBillingFromBilledUsage_ComputesCostWhenTokensAlreadyParsed(t *testing.T) {
 	store := newTestStore(t)
 	plugin, err := Init(context.Background(), &Config{}, testLogger{}, store, nil, newTestPricingManager(t), nil)
