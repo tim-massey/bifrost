@@ -413,7 +413,9 @@ func (s *Service) resolveTarget(ctx context.Context, in RunInput, provided []str
 			Provider: version.Provider, Model: version.Model, Params: version.ModelParams,
 		}
 		for _, message := range version.Messages {
-			out.Messages = append(out.Messages, json.RawMessage(message.Message))
+			if raw, ok := promptRequestMessage([]byte(message.Message)); ok {
+				out.Messages = append(out.Messages, raw)
+			}
 		}
 		if len(out.Messages) == 0 {
 			problem("the prompt version has no messages")
@@ -441,6 +443,21 @@ func (s *Service) resolveTarget(ctx context.Context, in RunInput, provided []str
 	}
 	problem("target.type must be one of dataset, prompt, model, http")
 	return Target{Type: target.Type}, nil
+}
+
+// promptRequestMessage unwraps the dashboard's stored form {currentType, payload} to the chat message; non-request messages are skipped.
+func promptRequestMessage(stored []byte) (json.RawMessage, bool) {
+	var serialized struct {
+		CurrentType string          `json:"currentType"`
+		Payload     json.RawMessage `json:"payload"`
+	}
+	if err := json.Unmarshal(stored, &serialized); err != nil || len(serialized.Payload) == 0 {
+		return json.RawMessage(stored), true
+	}
+	if serialized.CurrentType != "" && serialized.CurrentType != "completion_request" {
+		return nil, false
+	}
+	return serialized.Payload, true
 }
 
 // promptVersion returns a prompt's version by number, or its latest when number is 0.

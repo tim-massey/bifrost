@@ -5546,3 +5546,20 @@ func TestScoreJobOfAStoppedRunFinishesTheStop(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotNil(t, state.EndedAt, "and the run is finalized")
 }
+
+func TestPromptRequestMessageUnwrapsDashboardForm(t *testing.T) {
+	raw, ok := promptRequestMessage([]byte(`{"id":"a","index":0,"originalType":"completion_request","currentType":"completion_request","payload":{"role":"user","content":"{{input}}"}}`))
+	require.True(t, ok)
+	require.JSONEq(t, `{"role":"user","content":"{{input}}"}`, string(raw))
+
+	_, ok = promptRequestMessage([]byte(`{"currentType":"completion_result","payload":{"role":"assistant","content":"hi"}}`))
+	require.False(t, ok)
+
+	raw, ok = promptRequestMessage([]byte(`{"role":"system","content":"plain"}`))
+	require.True(t, ok)
+	require.JSONEq(t, `{"role":"system","content":"plain"}`, string(raw))
+
+	prompt, err := compilePrompt(Target{Type: TargetPrompt, Messages: []json.RawMessage{json.RawMessage(`{"role":"user","content":"{{input}}"}`)}})
+	require.NoError(t, err)
+	require.True(t, prompt.usesInput)
+}
