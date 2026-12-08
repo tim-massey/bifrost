@@ -21,6 +21,7 @@ import {
 	parseFileCell,
 	fileCellText,
 	isImageFile,
+	changedFields,
 } from "./datasetUtils";
 
 describe("datasetUtils", () => {
@@ -287,5 +288,15 @@ describe("file cells", () => {
 	it("lets a dataset have many file columns", () => {
 		expect(columnTypesLeft(DATASET_COLUMN_TYPES, ["file", "input"])).toContain("file");
 		expect(isStructuredColumn("file")).toBe(false);
+	});
+});
+describe("changedFields", () => {
+	it("lists only the fields that differ", () => {
+		expect(changedFields({ a: "1", b: "same" }, { a: "2", b: "same" })).toEqual([{ columnId: "a", before: "1", after: "2" }]);
+	});
+
+	it("lists every filled field of an added or removed row", () => {
+		expect(changedFields(undefined, { a: "1", b: "" })).toEqual([{ columnId: "a", before: undefined, after: "1" }]);
+		expect(changedFields({ a: "1" }, undefined)).toEqual([{ columnId: "a", before: "1", after: undefined }]);
 	});
 });

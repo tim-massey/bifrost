@@ -350,3 +350,18 @@ export function isImageFile(file: DatasetFile): boolean {
 	if (file.content_type) return IMAGE_TYPES.includes(file.content_type.toLowerCase());
 	return IMAGE_EXTENSIONS.test(file.name ?? file.url ?? "");
 }
+// One field of a row as it was and as it became.
+export interface FieldChange {
+	columnId: string;
+	before?: string;
+	after?: string;
+}
+
+// changedFields is what differs between two states of a row, field by field. A field
+// that is empty on both sides is left out. A row that was added or removed has one
+// side only, so every field it holds is listed.
+export function changedFields(before: Record<string, string> = {}, after: Record<string, string> = {}): FieldChange[] {
+	return [...new Set([...Object.keys(before), ...Object.keys(after)])]
+		.filter((columnId) => (before[columnId] ?? "") !== (after[columnId] ?? ""))
+		.map((columnId) => ({ columnId, before: before[columnId], after: after[columnId] }));
+}
