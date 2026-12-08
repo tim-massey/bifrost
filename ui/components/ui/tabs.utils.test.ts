@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { partitionTabs } from "./tabs.utils";
+import { partitionTabs, tabsSignature } from "./tabs.utils";
 
 // Six 100px tabs, matching the Install Bifrost MCP harness strip that overflows.
 const SIX = [100, 100, 100, 100, 100, 100];
@@ -85,5 +85,21 @@ describe("partitionTabs", () => {
 			visible: [],
 			overflow: [],
 		});
+	});
+});
+describe("tabsSignature", () => {
+	const tab = (value: string, ...children: unknown[]) => ({ props: { value, children } });
+
+	it("is the same for the same tabs and labels", () => {
+		expect(tabsSignature([tab("a", "All rows", { props: { children: 2 } })])).toBe(
+			tabsSignature([tab("a", "All rows", { props: { children: 2 } })]),
+		);
+	});
+
+	it("changes when a tab is added, replaced or relabelled", () => {
+		const before = tabsSignature([tab("a", "All rows", { props: { children: "12" } })]);
+		expect(tabsSignature([tab("a", "All rows", { props: { children: "12" } }), tab("b", "train")])).not.toBe(before);
+		expect(tabsSignature([tab("b", "All rows", { props: { children: "12" } })])).not.toBe(before);
+		expect(tabsSignature([tab("a", "All rows", { props: { children: "9" } })])).not.toBe(before);
 	});
 });

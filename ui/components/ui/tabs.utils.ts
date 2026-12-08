@@ -74,3 +74,21 @@ export function partitionTabs({ itemWidths, containerWidth, moreButtonWidth, act
 	const overflow = itemWidths.map((_, index) => index).filter((index) => !inVisible.has(index));
 	return { visible, overflow };
 }
+
+/** The text a node renders, as far as it can be read from its element tree. */
+function textOf(node: unknown): string {
+	if (typeof node === "string" || typeof node === "number") return String(node);
+	if (Array.isArray(node)) return node.map(textOf).join("");
+	if (typeof node === "object" && node !== null && "props" in node) {
+		return textOf((node as { props?: { children?: unknown } }).props?.children);
+	}
+	return "";
+}
+
+/**
+ * Identifies what a strip's widths were measured from: its tabs and their labels.
+ * A change in either makes the measurement stale.
+ */
+export function tabsSignature(items: { props: { value?: string; children?: unknown } }[]): string {
+	return JSON.stringify(items.map((item) => [item.props.value ?? "", textOf(item.props.children)]));
+}
