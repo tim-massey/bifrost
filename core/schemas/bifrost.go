@@ -1750,6 +1750,42 @@ func (e *BifrostError) PopulateRoutingInfo(info RoutingInfo) {
 	}
 	e.ExtraFields.RoutingInfo = info
 	syncDeprecatedFromRoutingInfo(info, &e.ExtraFields.Provider, &e.ExtraFields.OriginalModelRequested, &e.ExtraFields.ResolvedModelUsed)
+	e.applyBilledUsageProcessingRegion(info.ProcessingRegion)
+}
+
+// ApplyProcessingRegion records region, the processing region the provider's
+// configuration sends requests to, on the response's routing info unless one is
+// already set. For paths that settle a response without core's per-attempt routing
+// info (WebSocket streams, realtime turns).
+func (r *BifrostResponse) ApplyProcessingRegion(region ProcessingRegion) {
+	if r == nil || region == ProcessingRegionNone {
+		return
+	}
+	if ef := r.GetExtraFields(); ef != nil && ef.RoutingInfo.ProcessingRegion == ProcessingRegionNone {
+		ef.RoutingInfo.ProcessingRegion = region
+	}
+}
+
+// ApplyProcessingRegion records region on the error's routing info and billed usage
+// unless they already carry one. See BifrostResponse.ApplyProcessingRegion.
+func (e *BifrostError) ApplyProcessingRegion(region ProcessingRegion) {
+	if e == nil || region == ProcessingRegionNone {
+		return
+	}
+	if e.ExtraFields.RoutingInfo.ProcessingRegion == ProcessingRegionNone {
+		e.ExtraFields.RoutingInfo.ProcessingRegion = region
+	}
+	e.applyBilledUsageProcessingRegion(region)
+}
+
+// applyBilledUsageProcessingRegion stamps region on the error's billed usage unless
+// the provider reported a region there. Usage billed on a failed or cancelled
+// request is priced from the usage alone, so it has to carry the region itself.
+func (e *BifrostError) applyBilledUsageProcessingRegion(region ProcessingRegion) {
+	if billed := e.ExtraFields.BilledUsage; billed != nil && billed.InferenceGeo == nil && region != ProcessingRegionNone {
+		geo := region.InferenceGeo()
+		billed.InferenceGeo = &geo
+	}
 }
 
 // ToExtraFields builds a response-shaped ExtraFields snapshot from a finalized
@@ -2175,6 +2211,10 @@ type RoutingInfo struct {
 	ResolvedKeyAlias *ResolvedKeyAlias `json:"resolved_key_alias,omitempty"`
 
 	IsFallback bool `json:"is_fallback,omitempty"`
+	// ProcessingRegion is the region the attempt's provider configuration sends
+	// requests to; pricing applies the model's regional uplift for it. Internal:
+	// never serialized.
+	ProcessingRegion ProcessingRegion `json:"-"`
 
 	// What the caller asked for, before any fallback resolution (populated only when fallback resolution occurred)
 	PrimaryProvider *ModelProvider `json:"primary_provider,omitempty"`
@@ -2205,6 +2245,45 @@ const (
 	InferenceGeoUS = "us"
 	InferenceGeoEU = "eu"
 )
+
+// ProcessingRegion is the provider processing region a request was sent to, which
+// selects the model's regional processing uplift. One byte, so RoutingInfo keeps
+// the size core copies into every attempt's closures by value.
+type ProcessingRegion uint8
+
+const (
+	ProcessingRegionNone ProcessingRegion = iota
+	ProcessingRegionUS
+	ProcessingRegionEU
+)
+
+// InferenceGeo returns the region's name as pricing and the logs spell it, or ""
+// for ProcessingRegionNone.
+func (r ProcessingRegion) InferenceGeo() string {
+	switch r {
+	case ProcessingRegionUS:
+		return InferenceGeoUS
+	case ProcessingRegionEU:
+		return InferenceGeoEU
+	}
+	return ""
+}
+
+// ProcessingRegionReporter is implemented by a provider whose configuration fixes
+// the processing region every request it sends is served from, such as an OpenAI
+// provider pointed at a regional data residency endpoint.
+type ProcessingRegionReporter interface {
+	ProcessingRegion() ProcessingRegion
+}
+
+// ProviderProcessingRegion returns the processing region provider's configuration
+// sends requests to, or ProcessingRegionNone when the provider reports none.
+func ProviderProcessingRegion(provider any) ProcessingRegion {
+	if reporter, ok := provider.(ProcessingRegionReporter); ok {
+		return reporter.ProcessingRegion()
+	}
+	return ProcessingRegionNone
+}
 
 type ResolvedKeyAlias struct {
 	ModelID     string       `json:"model_id"`               // wire model identifier actually sent to the provider
